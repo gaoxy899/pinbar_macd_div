@@ -1,16 +1,3 @@
-
-
-/api/api-server
-
-
-/go/btc-tracker
-
-# Managed as an independent Git repository
-/binance-dashboard/
-
-# Managed as an independent Git repository
-/gcp-macd-pinbar/
-
 # Python bytecode
 **/__pycache__/
 *.pyc
@@ -19,4 +6,4 @@
 
 # OS files
 .DS_Store
-HTML/.DS_Store
+
