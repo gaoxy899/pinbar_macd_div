@@ -1,3 +1,0 @@
-Starting BTC Tracker...
-MySQL: root@localhost:3306/btc_tracker
-2026/06/12 17:16:07 Failed to initialize database: dial tcp [::1]:3306: connect: operation not permitted
