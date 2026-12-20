@@ -1,0 +1,33 @@
+{
+  "symbols": [
+    "BTCUSDT",
+    "ETHUSDT",
+    "SOLUSDT"
+  ],
+  "interval": "1h",
+  "limit": 200,
+  "macd": {
+    "fast": 12,
+    "slow": 26,
+    "signal": 9
+  },
+  "detector": {
+    "lookback": 24,
+    "max_dif_below_zero": 3,
+    "band_ratio": 0.2,
+    "band_window": 120,
+    "confirm_bars": 2,
+    "sides": [
+      "long",
+      "short"
+    ]
+  },
+  "output_dir": "output",
+  "telegram": {
+    "bot_token": "",
+    "chat_id": ""
+  },
+  "monitor": {
+    "delay_seconds": 60
+  }
+}

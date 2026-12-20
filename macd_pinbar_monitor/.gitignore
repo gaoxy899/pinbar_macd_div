@@ -1,3 +1,6 @@
 .macd_pinbar_state.json
 .macd_pinbar_state.json.tmp
+.macd_pinbar_state.json.lock
 .env
+/*.log
+/.venv/
