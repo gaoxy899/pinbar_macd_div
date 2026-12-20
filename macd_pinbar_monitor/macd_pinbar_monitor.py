@@ -8,14 +8,16 @@ pin-bar detectors without changing either detector's rules.
 from __future__ import annotations
 
 import argparse
-from dataclasses import dataclass
+from contextlib import contextmanager
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
+import fcntl
 import json
 import os
 from pathlib import Path
 import sys
 import time
-from typing import Literal
+from typing import Iterator, Literal
 
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
@@ -69,10 +71,25 @@ class PendingDivergence:
 
 @dataclass
 class MonitorState:
-    """Persistent pending combo confirmations and already-sent alert keys."""
+    """Pending confirmations, sent alerts, and completed cron scans."""
 
     pending: dict[str, PendingDivergence]
     sent: set[str]
+    checked: dict[str, int] = field(default_factory=dict)
+
+
+@contextmanager
+def monitor_lock(state_file: Path) -> Iterator[bool]:
+    """Allow one monitor or cron scan at a time for this state file."""
+    lock_path = state_file.with_name(f"{state_file.name}.lock")
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    with lock_path.open("a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            yield False
+        else:
+            yield True
 
 
 def _parse_bool(value: str, name: str) -> bool:
@@ -168,18 +185,23 @@ def load_state(path: Path) -> MonitorState:
         return MonitorState(
             {key: PendingDivergence(**value) for key, value in payload.get("pending", {}).items()},
             set(payload.get("sent", [])),
+            {key: int(value) for key, value in payload.get("checked", {}).items()},
         )
-    except (OSError, json.JSONDecodeError, TypeError, AttributeError):
+    except (OSError, ValueError, TypeError, AttributeError):
         # Do not crash a market monitor over an interrupted/corrupt state write.
         return MonitorState({}, set())
 
 
 def save_state(path: Path, state: MonitorState) -> None:
-    """Atomically persist pending and sent signals so restarts do not repeat alerts."""
+    """Atomically persist pending signals, sent alerts, and cron progress."""
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_suffix(f"{path.suffix}.tmp")
     temporary.write_text(
-        json.dumps({"pending": {key: vars(value) for key, value in state.pending.items()}, "sent": sorted(state.sent)}, indent=2),
+        json.dumps({
+            "pending": {key: vars(value) for key, value in state.pending.items()},
+            "sent": sorted(state.sent),
+            "checked": state.checked,
+        }, indent=2),
         encoding="utf-8",
     )
     temporary.replace(path)
@@ -310,13 +332,25 @@ def process_latest_bar(
     return alerts
 
 
-def check_one(symbol: str, interval: str, config: MonitorConfig, state: MonitorState) -> None:
+def check_one(
+    symbol: str,
+    interval: str,
+    config: MonitorConfig,
+    state: MonitorState,
+    *,
+    target_open: datetime | None = None,
+) -> bool:
+    prefix = f"[{datetime.now(ZoneInfo(config.display_timezone)):%Y-%m-%d %H:%M:%S}] {symbol} {interval}"
+    pending_before = state.pending.copy()
     try:
         data = fetch_with_retry(symbol, interval, config)
+        if target_open is not None:
+            data = data.loc[data["open_time"] <= target_open]
+            if data.empty or data.iloc[-1]["open_time"] != target_open:
+                raise RuntimeError(f"Scheduled candle {target_open.isoformat()} is unavailable")
         if len(data) < 20:
             raise RuntimeError("Not enough completed candles returned by Binance")
         alerts = process_latest_bar(symbol, interval, data, config, state)
-        prefix = f"[{datetime.now(ZoneInfo(config.display_timezone)):%Y-%m-%d %H:%M:%S}] {symbol} {interval}"
         if not alerts:
             print(f"{prefix} no new signal", flush=True)
         for alert_key, message in alerts:
@@ -330,7 +364,10 @@ def check_one(symbol: str, interval: str, config: MonitorConfig, state: MonitorS
             state.sent = set(sorted(state.sent)[-5_000:])
     except Exception as error:
         # Keep checking all other markets. Telegram errors omit the token.
-        print(f"[{datetime.now():%Y-%m-%d %H:%M:%S}] {symbol} {interval} ERROR: {error}", flush=True)
+        state.pending = pending_before
+        print(f"{prefix} ERROR: {error}", flush=True)
+        return False
+    return True
 
 
 def run_checks(config: MonitorConfig, state: MonitorState) -> None:
@@ -368,11 +405,13 @@ def main() -> None:
     parser.add_argument("--once", action="store_true", help="Check the latest closed candle once, then exit")
     args = parser.parse_args()
     config = load_config(args.env)
-    state = load_state(config.state_file)
-    if args.once:
-        run_checks(config, state)
-    else:
-        run_monitor(config)
+    with monitor_lock(config.state_file) as acquired:
+        if not acquired:
+            parser.exit(1, f"Monitor already using state file: {config.state_file}\n")
+        if args.once:
+            run_checks(config, load_state(config.state_file))
+        else:
+            run_monitor(config)
 
 
 if __name__ == "__main__":
